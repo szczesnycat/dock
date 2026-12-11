@@ -419,7 +419,9 @@ class Main(QMainWindow):
         v = QVBoxLayout(root); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(0)
         top = QFrame(objectName="top"); top.setFixedHeight(56); v.addWidget(top)
         th = QHBoxLayout(top); th.setContentsMargins(20, 0, 20, 0); th.setSpacing(6)
-        th.addWidget(label("◆ Dock", "logo")); th.addSpacing(24)
+        mark = QLabel(); mark.setPixmap(QIcon(os.path.join(HERE, "dock.ico")).pixmap(32, 32))
+        th.addWidget(mark); th.addSpacing(6)
+        th.addWidget(label("Dock", "logo")); th.addSpacing(24)
         self.tabs = QButtonGroup(self)
         for i, name in enumerate(("Магазин", "Библиотека", "Настройки")):
             b = QPushButton(name, objectName="tab"); b.setCheckable(True); b.setCursor(Qt.PointingHandCursor)

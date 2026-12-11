@@ -177,7 +177,7 @@ def gui():
         pass
     w, h = 460, 190
     root.geometry(f"{w}x{h}+{(root.winfo_screenwidth() - w) // 2}+{(root.winfo_screenheight() - h) // 3}")
-    tk.Label(root, text="◆ Dock", bg=bg, fg=fg, font=("Segoe UI Semibold", 18)).pack(anchor="w", padx=24, pady=(20, 2))
+    tk.Label(root, text="Dock", bg=bg, fg=fg, font=("Segoe UI Semibold", 18)).pack(anchor="w", padx=24, pady=(20, 2))
     msg = tk.Label(root, text="Ставлю Dock: ярлык будет на рабочем столе и в «Пуске».", bg=bg, fg=muted,
                    font=("Segoe UI", 10), wraplength=410, justify="left")
     msg.pack(anchor="w", padx=24)

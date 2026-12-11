@@ -24,7 +24,7 @@ import psutil
 
 import shell
 
-VERSION = "1.2"
+VERSION = "1.2.1"
 UA = f"Dock/{VERSION} (+https://github.com/szczesnycat/dock)"
 
 # The catalog is a plain JSON file. Today it lives in the GitHub repo; moving to an own server
