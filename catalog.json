@@ -1,0 +1,45 @@
+{
+  "apps": [
+    {
+      "id": "tide",
+      "name": "Tide",
+      "repo": "szczesnycat/tide",
+      "exe": "Tide/Tide.exe",
+      "tagline": "Быстрый торрент-клиент без рекламы",
+      "accent": "#4aa3ff",
+      "about": "Минималистичный торрент-клиент: магнит-ссылки, очередь, ограничение скорости. Без рекламы, без встроенного «магазина», ничего лишнего.",
+      "images": [
+        "https://raw.githubusercontent.com/szczesnycat/tide/main/assets/screenshot.png"
+      ],
+      "icon": "https://raw.githubusercontent.com/szczesnycat/tide/main/tide.ico"
+    },
+    {
+      "id": "pulse",
+      "name": "Pulse",
+      "repo": "szczesnycat/pulse",
+      "exe": "Pulse/Pulse.exe",
+      "tagline": "FPS, 1% low и температуры поверх игры",
+      "accent": "#ff6b4a",
+      "about": "Оверлей поверх игры: FPS и 1% low через PresentMon, температуры и загрузка CPU и GPU, видеопамять, ОЗУ. Помогает понять, во что упирается игра.",
+      "images": [
+        "https://raw.githubusercontent.com/szczesnycat/pulse/main/assets/overlay_live.png",
+        "https://raw.githubusercontent.com/szczesnycat/pulse/main/assets/launcher.png"
+      ],
+      "icon": "https://raw.githubusercontent.com/szczesnycat/pulse/main/pulse.ico"
+    },
+    {
+      "id": "zone",
+      "name": "Zone",
+      "repo": "szczesnycat/zone",
+      "exe": "Zone/Zone.exe",
+      "tagline": "Честный игровой режим: фон на паузу, всё с откатом",
+      "accent": "#3ecf8e",
+      "about": "Пока ты играешь, замораживает торрент и облака, даёт игре приоритет и схему питания, а после игры всё возвращает как было. Без чистки реестра и прочей магии.",
+      "images": [
+        "https://raw.githubusercontent.com/szczesnycat/zone/main/assets/home.png",
+        "https://raw.githubusercontent.com/szczesnycat/zone/main/assets/boost.png"
+      ],
+      "icon": "https://raw.githubusercontent.com/szczesnycat/zone/main/zone.ico"
+    }
+  ]
+}
