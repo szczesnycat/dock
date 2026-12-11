@@ -2,19 +2,26 @@
 
 Made by The_Histi
 """
+import logging
 import os
 import sys
 import time
 import webbrowser
 
 from PySide6.QtCore import QObject, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QMenu, QSystemTrayIcon, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea,
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 import core
+
+log = core.log
+
+
+def hard_exit():
+    logging.shutdown(); os._exit(0)
 
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 
@@ -52,6 +59,15 @@ QListWidget#lib::item:selected { background: #1b222b; color: #ffffff; }
 #statlbl { color: #6d7886; font-size: 11px; }
 #badge { border-radius: 9px; padding: 2px 9px; font-size: 11px; font-weight: 700; background: #1f2a22; color: #3ecf8e; }
 #badgeup { border-radius: 9px; padding: 2px 9px; font-size: 11px; font-weight: 700; background: #2b2615; color: #f2c14e; }
+QCheckBox { spacing: 10px; font-size: 14px; }
+QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid #3a4552; background: #151a20; }
+QCheckBox::indicator:checked { background: #4aa3ff; border-color: #4aa3ff; image: url(CHECK_SVG); }
+QCheckBox:disabled { color: #6d7886; }
+QMenu { background: #151a20; border: 1px solid #27303a; padding: 6px; }
+QMenu::item { padding: 6px 22px 6px 14px; border-radius: 5px; color: #e7ebf0; }
+QMenu::item:selected { background: #222a35; }
+QMenu::item:disabled { color: #6d7886; }
+QMenu::separator { height: 1px; background: #27303a; margin: 5px 8px; }
 QProgressBar { background: #1b222b; border: none; border-radius: 4px; height: 8px; }
 QProgressBar::chunk { background: #4aa3ff; border-radius: 4px; }
 QScrollArea { border: none; background: transparent; }
@@ -59,6 +75,9 @@ QScrollBar:vertical { background: transparent; width: 8px; }
 QScrollBar::handle:vertical { background: #2a323c; border-radius: 4px; min-height: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
 """
+
+
+QSS = QSS.replace("CHECK_SVG", os.path.join(HERE, "check.svg").replace("\\", "/"))
 
 
 def label(text="", obj=None, wrap=False):
@@ -210,9 +229,12 @@ class StoreCard(QFrame):
         self.btn = QPushButton(objectName="cardbtn"); self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.setStyleSheet(f"#cardbtn:enabled {{ background: {app.get('accent', '#4aa3ff')}; }}")
         self.btn.clicked.connect(lambda: self.action.emit(self.app["id"])); row.addWidget(self.btn)
-        self.prog = QProgressBar(); self.prog.setTextVisible(False); self.prog.setFixedHeight(6); self.prog.hide()
+        prog_box = QVBoxLayout(); prog_box.setSpacing(3)
+        self.prog = QProgressBar(); self.prog.setTextVisible(False); self.prog.setFixedHeight(8); self.prog.hide()
         self.prog.setStyleSheet(f"QProgressBar::chunk {{ background: {app.get('accent', '#4aa3ff')}; }}")
-        row.addWidget(self.prog, 1); row.addStretch()
+        self.pct = label("", "small"); self.pct.hide()
+        prog_box.addWidget(self.prog); prog_box.addWidget(self.pct)
+        row.addSpacing(10); row.addLayout(prog_box, 1)
         v.addLayout(row)
 
     def mouseReleaseEvent(self, e):
@@ -323,6 +345,7 @@ class AppPage(QScrollArea):
             if not rel:
                 self.big.setText("Нет связи с GitHub" if m.loaded else "Проверяю…")
         self.cancel.setVisible(busy); self.prog.setVisible(busy); self.prog_text.setVisible(busy)
+        self.msg.setVisible(bool(self.msg.text()))       # no empty gap above the ✓ line
         self.stats["ver"].setText(inst["version"] if inst else (rel["version"] if rel else "—"))
         self.stats["size"].setText(human_size(rel["size"]) if rel else "—")
         self.stats["last"].setText(ago(inst.get("last_run")) if inst else "—")
@@ -344,12 +367,18 @@ class AppPage(QScrollArea):
                     "Можешь сравнить сам на странице релиза.")
         box.setTextInteractionFlags(Qt.TextSelectableByMouse); box.exec()
 
-    def set_progress(self, done, total):
+    def set_progress(self, done, total, speed=0.0):
         if total:
             self.prog.setRange(0, total); self.prog.setValue(done)
         else:
             self.prog.setRange(0, 0)
-        self.prog_text.setText(f"{done / 2**20:.0f} из {total / 2**20:.0f} МБ" if total else f"{done / 2**20:.0f} МБ")
+        text = f"{done / 2**20:.0f} из {total / 2**20:.0f} МБ" if total else f"{done / 2**20:.0f} МБ"
+        if speed > 0:
+            text += f" · {speed / 2**20:.1f} МБ/с"
+            if total and done < total:
+                left = (total - done) / speed
+                text += f" · осталось {int(left)} с" if left < 90 else f" · осталось {int(left // 60)} мин"
+        self.prog_text.setText(text)
 
     def _big(self):
         app = self.app
@@ -379,6 +408,8 @@ class Main(QMainWindow):
         self.loaded = False; self.online = False
         self.installing = None; self.job = None; self.load_job = None; self.queue = []; self.scan_job = None
         self.running = set(); self.run_seen = {}
+        self.scan_every = 3.0; self.ending = False
+        self.cfg = core.settings(); self.quitting = False; self.dock_rel = None; self.tray_tries = 0; self.wipe = []; self.self_check = False; self.dl_speed = (0, 0, 0.0); self.tray = None
         self.images = Images(self); self.images.ready.connect(lambda *_: self._images_arrived())
         self.icons = {}
 
@@ -388,14 +419,14 @@ class Main(QMainWindow):
         th = QHBoxLayout(top); th.setContentsMargins(20, 0, 20, 0); th.setSpacing(6)
         th.addWidget(label("◆ Dock", "logo")); th.addSpacing(24)
         self.tabs = QButtonGroup(self)
-        for i, name in enumerate(("Магазин", "Библиотека")):
+        for i, name in enumerate(("Магазин", "Библиотека", "Настройки")):
             b = QPushButton(name, objectName="tab"); b.setCheckable(True); b.setCursor(Qt.PointingHandCursor)
             self.tabs.addButton(b, i); th.addWidget(b)
         th.addStretch()
         self.status = label("", "status"); th.addWidget(self.status)
         self.b_self = QPushButton(objectName="ghost"); self.b_self.hide(); th.addWidget(self.b_self)
         self.b_self.clicked.connect(lambda: webbrowser.open("https://github.com/szczesnycat/dock/releases/latest"))
-        self.b_reload = QPushButton("Проверить обновления", objectName="ghost"); self.b_reload.clicked.connect(self.load)
+        self.b_reload = QPushButton("Проверить обновления", objectName="ghost"); self.b_reload.clicked.connect(self.manual_check)
         th.addWidget(self.b_reload)
 
         self.stack = QStackedWidget(); v.addWidget(self.stack, 1)
@@ -426,6 +457,7 @@ class Main(QMainWindow):
         sl.addWidget(self.lib_hint); lh.addWidget(side)
         self.page = AppPage(self); lh.addWidget(self.page, 1)
         self.stack.addWidget(lib)
+        self.stack.addWidget(self._settings_page())
 
         self.tabs.idClicked.connect(self.stack.setCurrentIndex)
         self.cards = {}
@@ -434,6 +466,183 @@ class Main(QMainWindow):
         self.stack.setCurrentIndex(1 if self.inst() else 0)
 
         self.watch = QTimer(self, interval=3000, timeout=self._watch_running); self.watch.start()
+        self.checker = QTimer(self, interval=core.CHECK_EVERY * 1000, timeout=self._auto_check)
+        if self.cfg["auto_check"]:
+            self.checker.start()
+        self.tray_wait = QTimer(self, interval=5000, timeout=self._try_tray)
+        self.retry = QTimer(self, singleShot=True, timeout=self._retry_load); self.retry_step = 0
+        core.fix_autostart(self.cfg["autostart"])
+        self._make_tray()
+
+    # ------------------------------------------------------------------ settings page
+    def _settings_page(self):
+        page = QScrollArea(); page.setWidgetResizable(True)
+        body = QWidget(objectName="root"); page.setWidget(body)
+        v = QVBoxLayout(body); v.setContentsMargins(36, 28, 36, 28); v.setSpacing(14)
+        v.addWidget(label("Настройки", "h1"))
+
+        def option(text, hint, checked, slot, enabled=True):
+            box = QFrame(objectName="card"); bl = QVBoxLayout(box); bl.setContentsMargins(18, 14, 18, 14); bl.setSpacing(4)
+            c = QCheckBox(text); c.setChecked(checked); c.setEnabled(enabled); c.toggled.connect(slot); bl.addWidget(c)
+            h = label(hint, "small", wrap=True); h.setContentsMargins(30, 0, 0, 0); bl.addWidget(h)
+            v.addWidget(box); return c
+        self.c_tray = option("Сворачивать в трей при закрытии окна",
+                             "Dock остаётся возле часов и может сказать, когда выйдет обновление. "
+                             "Выйти совсем — правой кнопкой по значку → «Выйти».",
+                             self.cfg["tray"], lambda x: self._set("tray", x),
+                             QSystemTrayIcon.isSystemTrayAvailable())
+        self.c_check = option("Проверять обновления в фоне",
+                              "Раз в 6 часов спрашивает GitHub, не вышло ли что-то новое, и показывает "
+                              "уведомление. Сам ничего не скачивает и не ставит.",
+                              self.cfg["auto_check"], self._set_check)
+        can = core.autostart_command() is not None
+        self.c_auto = option("Запускать вместе с Windows",
+                             "Свёрнутым в трей, без окна. Пишется в автозагрузку твоего пользователя, "
+                             "права админа не нужны." if can else
+                             "Доступно в собранном Dock.exe (сейчас Dock запущен из исходников).",
+                             can and core.get_autostart(), self._set_autostart, can)
+        v.addSpacing(6); v.addWidget(label("Где что лежит", "h2"))
+        v.addWidget(label("Программы: %LOCALAPPDATA%\\Dock\\apps\n"
+                          f"Список программ берётся отсюда: {core.CATALOG_URL}", "muted", wrap=True))
+        row = QHBoxLayout(); row.setSpacing(8)
+        for text, fn in (("Открыть папку программ", lambda: core.open_folder(core.APPS)),
+                         ("Открыть журнал", lambda: core.open_folder(core.DATA)),
+                         ("Dock на GitHub", lambda: webbrowser.open("https://github.com/szczesnycat/dock"))):
+            b = QPushButton(text, objectName="ghost"); b.setCursor(Qt.PointingHandCursor); b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(); v.addLayout(row)
+        v.addSpacing(6); v.addWidget(label("Обслуживание", "h2"))
+        row2 = QHBoxLayout(); row2.setSpacing(8)
+        b_me = QPushButton("Проверить, нет ли новой версии Dock", objectName="ghost"); b_me.clicked.connect(self._check_self)
+        self.b_wipe = QPushButton("Удалить все программы", objectName="danger"); self.b_wipe.clicked.connect(self.uninstall_all)
+        for b in (b_me, self.b_wipe):
+            b.setCursor(Qt.PointingHandCursor); row2.addWidget(b)
+        row2.addStretch(); v.addLayout(row2)
+        self.maint = label("Чтобы удалить сам Dock: «Удалить все программы», выключи автозапуск выше, выйди "
+                           "через трей и удали папку с Dock.exe и %LOCALAPPDATA%\\Dock.", "small", wrap=True)
+        v.addWidget(self.maint)
+        v.addStretch()
+        v.addWidget(label(f"Dock {core.VERSION} · Made by The_Histi · MIT", "small"))
+        return page
+
+    def _check_self(self):
+        self.self_check = True; self.manual_check()
+
+    def uninstall_all(self):
+        inst = [a for a in self.apps if a["id"] in self.inst()]
+        if not inst or self.installing:
+            return
+        names = ", ".join(a["name"] for a in inst)
+        if QMessageBox.question(self, "Удалить всё", f"Удалить {names}? Их настройки останутся.") != QMessageBox.Yes:
+            return
+        self.wipe = [a["id"] for a in inst]; self._next_wipe()
+
+    def _next_wipe(self):
+        if self.wipe and not self.installing:
+            a = self._app(self.wipe.pop(0))
+            if a:
+                self.uninstall(a)
+
+    def _set(self, key, value):
+        self.cfg[key] = value; core.save_settings(self.cfg)
+
+    def _set_check(self, on):
+        self._set("auto_check", on)
+        self.checker.start() if on else self.checker.stop()
+
+    def _set_autostart(self, on):
+        if core.set_autostart(on):
+            self._set("autostart", on)
+        else:
+            self.c_auto.blockSignals(True); self.c_auto.setChecked(not on); self.c_auto.blockSignals(False)
+            self.status.setText("Не получилось изменить автозагрузку")
+
+    # ------------------------------------------------------------------ tray
+    def wait_for_tray(self):
+        self.tray_tries = 0; self.tray_wait.start()
+
+    def _try_tray(self):
+        self.tray_tries += 1
+        self._make_tray()
+        if self.tray:
+            self.tray_wait.stop()
+        elif self.tray_tries >= 12:                   # a minute without a tray: show the window instead
+            self.tray_wait.stop(); self.show()
+
+    def _make_tray(self):
+        if self.tray or not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(self.windowIcon(), self); self.tray.setToolTip("Dock")
+        self.tray_menu = QMenu(); self.tray.setContextMenu(self.tray_menu)
+        self.tray_menu.aboutToShow.connect(self._fill_tray_menu); self._fill_tray_menu()
+        self.tray.activated.connect(lambda r: r in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick)
+                                    and self.bring_up())
+        self.tray.messageClicked.connect(lambda: (self.bring_up(), self.tabs.button(0).click()))
+        self.tray.show()
+
+    def _fill_tray_menu(self):
+        m = self.tray_menu; m.clear()
+        m.addAction("Открыть Dock", self.bring_up)
+        inst = self.inst()
+        apps = [a for a in self.apps if a["id"] in inst]
+        if apps:
+            m.addSeparator()
+            for a in apps:
+                act = QAction(("● " if a["id"] in self.running else "") + "Запустить " + a["name"], m)
+                act.setEnabled(a["id"] not in self.running)
+                act.triggered.connect(lambda _c=False, a=a: self.launch(a)); m.addAction(act)
+        pend = self._pending()
+        if pend:
+            m.addSeparator()
+            for k, (n, v) in pend.items():
+                if k == "__dock":
+                    m.addAction(f"Скачать Dock {v}…", lambda: webbrowser.open(
+                        "https://github.com/szczesnycat/dock/releases/latest"))
+                else:
+                    m.addAction(f"Обновить {n} до {v}", lambda k=k: (self.bring_up(), self.open_app(k)))
+        m.addSeparator()
+        m.addAction("Проверить обновления", self.manual_check)
+        m.addAction("Выйти", self.quit_app)
+
+    def bring_up(self):
+        self.showNormal(); self.raise_(); self.activateWindow()
+        self.watch.setInterval(3000)
+
+    def _auto_check(self):
+        """The 6-hour timer: a fresh round of retries each time."""
+        if self.cfg["auto_check"] and not self.installing:
+            self.retry_step = 0; self.load()
+
+    def _retry_load(self):
+        if self.cfg["auto_check"] and not self.installing:   # background check off: no network on its own
+            self.load()
+
+    def manual_check(self):
+        self.retry_step = 0; self.load()
+
+    def _pending(self):
+        """{id: (name, version)} of everything with a newer version, Dock itself included."""
+        out = {a["id"]: (a["name"], self.releases[a["id"]]["version"]) for a in self.apps if self._has_update(a)}
+        if self.dock_rel and core.newer(self.dock_rel["version"], core.VERSION):
+            out["__dock"] = ("Dock", self.dock_rel["version"])
+        return out
+
+    def _notify_updates(self):
+        pend = self._pending()
+        if self.tray:                                 # always visible, not only in a balloon
+            tip = ("Dock — есть обновления: " + ", ".join(f"{n} {v}" for n, v in pend.values())) if pend else "Dock"
+            self.tray.setToolTip(tip if len(tip) <= 120 else f"Dock — есть обновления: {len(pend)} шт.")
+        new = core.new_updates({k: v for k, (_n, v) in pend.items()}, self.cfg["notified"])
+        if new and self.tray and (self.isHidden() or self.isMinimized()):
+            names = ", ".join(f"{pend[k][0]} {v}" for k, v in new.items())
+            self.tray.showMessage("Dock", f"Вышло обновление: {names}. Нажми, чтобы открыть.",
+                                  QSystemTrayIcon.Information, 8000)
+            now = int(time.time())
+            self.cfg["notified"].update({k: f"{v}|{now}" for k, v in new.items()}); core.save_settings(self.cfg)
+
+    def quit_app(self):
+        self.quitting = True
+        self.close()                                  # closeEvent quits, or resets quitting if the user said no
 
     # ------------------------------------------------------------------ data
     def load(self):
@@ -449,7 +658,7 @@ class Main(QMainWindow):
                 try:
                     rels[a["id"]] = core.latest(a)
                 except core.DockError as e:
-                    errs[a["id"]] = str(e)
+                    errs[a["id"]] = e
             try:                                      # Dock itself
                 rels["__dock"] = core.latest({"id": "dock", "repo": "szczesnycat/dock"})
             except core.DockError:
@@ -474,9 +683,21 @@ class Main(QMainWindow):
         self.b_self.setVisible(bool(me and core.newer(me["version"], core.VERSION)))
         if me:
             self.b_self.setText(f"Вышел Dock {me['version']}")
+        if self.self_check:
+            self.self_check = False
+            self.maint.setText(f"Вышел Dock {me['version']} — кнопка вверху откроет страницу загрузки."
+                               if me and core.newer(me["version"], core.VERSION) else
+                               f"У тебя последняя версия Dock ({core.VERSION})." if me else
+                               "Не получилось спросить GitHub — проверь интернет.")
         ups = [a["name"] for a in self.apps if self._has_update(a)]
         stale = [r for r in self.releases.values() if not r.get("fresh")]
-        if err or (res and not self.releases):
+        temporary = [e for e in self.errors.values() if isinstance(e, (core.Offline, core.RateLimited))]
+        limited = any(isinstance(e, core.RateLimited) for e in self.errors.values())
+        limited = limited or core.rate_limited()
+        if limited:
+            self.status.setText(("Есть обновления: " + ", ".join(ups) + " · " if ups else "")
+                                + "GitHub просит подождать — проверю ещё раз позже")
+        elif err or (res and not self.releases):
             self.status.setText("Нет связи — показываю то, что знаю")
         elif stale:
             self.status.setText("Офлайн — показываю данные прошлой проверки")
@@ -484,7 +705,18 @@ class Main(QMainWindow):
             self.status.setText("Есть обновления: " + ", ".join(ups))
         else:
             self.status.setText("Всё свежее · проверено " + time.strftime("%H:%M"))
+        # retry only what time can fix: no network, GitHub's rate limit, stale cache. A repo without a release
+        # is a permanent error and must not use up the retries.
+        failed = bool(err or temporary or [r for r in self.releases.values() if not r.get("fresh")])
+        if limited:                                   # retrying before GitHub's reset only burns requests
+            self.retry.start(int(max(60, core.rate_reset - time.time() + 30) * 1000))
+        elif failed and self.retry_step < 3:          # e.g. right after logon the network isn't up yet
+            self.retry.start([2, 5, 15][self.retry_step] * 60 * 1000); self.retry_step += 1
+        elif not failed:
+            self.retry_step = 0
+        self.dock_rel = me
         self.render()
+        self._notify_updates()
 
     def inst(self):
         """Installed apps whose exe is really there."""
@@ -551,7 +783,9 @@ class Main(QMainWindow):
             c.badge.style().unpolish(c.badge); c.badge.style().polish(c.badge)
             rel = self.releases.get(a["id"])
             busy = self.installing == a["id"]; queued = a["id"] in self.queue
-            c.prog.setVisible(busy)
+            c.prog.setVisible(busy); c.pct.setVisible(busy)
+            if not busy:
+                c.pct.setText("")
             if busy:
                 c.btn.setText("Загружаю…"); c.btn.setEnabled(False)
             elif queued:
@@ -565,6 +799,7 @@ class Main(QMainWindow):
             else:
                 c.btn.setText("Установить" if rel else "Проверяю…" if not self.loaded else "Нет связи")
                 c.btn.setEnabled(bool(rel) and self.installing is None)
+        self.b_wipe.setEnabled(bool(inst) and self.installing is None)
         todo = [a for a in self.apps if self.releases.get(a["id"]) and (a["id"] not in inst or self._has_update(a))]
         self.b_all.setVisible(len(todo) > 1 and self.installing is None)
         self.b_all.setText("Установить и обновить всё" if any(a["id"] in inst for a in todo) else "Установить всё")
@@ -617,6 +852,7 @@ class Main(QMainWindow):
         if not rel or self.installing:
             return
         self.installing = app["id"]; self.page.msg.setText(""); self.page.set_progress(0, rel.get("size", 0))
+        self.dl_speed = (time.time(), 0, 0.0)
 
         self.job = Job(self, lambda j: core.install(app, rel, progress=lambda d, t: j.progress.emit(d, t),
                                                     cancelled=lambda: j.cancel))
@@ -626,11 +862,20 @@ class Main(QMainWindow):
         self.job.start(); self.render()
 
     def _progress(self, app_id, done, total):
+        now = time.time()
+        t0, d0, sp = self.dl_speed
+        if now - t0 >= 0.7:                           # smoothed speed, refreshed under once a second
+            inst_sp = (done - d0) / (now - t0)
+            sp = inst_sp if not sp else sp * 0.6 + inst_sp * 0.4
+            self.dl_speed = (now, done, sp)
         if self.page.app and self.page.app["id"] == app_id:
-            self.page.set_progress(done, total)
+            self.page.set_progress(done, total, self.dl_speed[2])
         c = self.cards.get(app_id)
         if c:
             c.prog.setRange(0, total or 0); c.prog.setValue(done)
+            sp = self.dl_speed[2]
+            c.pct.setText((f"{done * 100 // total} %" if total else f"{done / 2**20:.0f} МБ") +
+                          (f" · {sp / 2**20:.1f} МБ/с" if sp > 0 else ""))
 
     def cancel_install(self):
         if self.job:
@@ -659,7 +904,9 @@ class Main(QMainWindow):
             self.job.wait(); self.job = None; self.installing = None
             if self.page.app and self.page.app["id"] == app["id"]:
                 self.page.msg.setText(("Не получилось: " + err) if err else f"{app['name']} удалён.")
-            self.render()
+            if err:
+                self.wipe = []; self.maint.setText(f"{app['name']}: не получилось — {err}")
+            self.render(); self._next_wipe()
         self.job.ok.connect(lambda _r: done(None)); self.job.fail.connect(done)
         self.job.start(); self.render()
 
@@ -669,6 +916,9 @@ class Main(QMainWindow):
             self.running.add(app["id"]); self.run_seen[app["id"]] = time.time()
         except (core.DockError, OSError) as e:
             self.page.msg.setText("Не получилось запустить: " + str(e))
+            if self.tray and self.isHidden():
+                self.tray.showMessage("Dock", f"{app['name']}: не получилось запустить — {e}",
+                                      QSystemTrayIcon.Warning, 6000)
         self.render()
 
     def _watch_running(self):
@@ -676,6 +926,8 @@ class Main(QMainWindow):
         if self.scan_job:
             return
         apps = [a for a in self.apps if a["id"] in self.inst()]
+        if not apps:
+            self.running = set(); return
         self.scan_job = Job(self, lambda j: set(core.running_map(apps)))
         self.scan_job.ok.connect(self._running_seen)
         self.scan_job.fail.connect(lambda _e: self._running_seen(self.running))
@@ -684,10 +936,12 @@ class Main(QMainWindow):
     def _running_seen(self, alive):
         self.scan_job.wait(); self.scan_job = None
         now = time.time()
+        self.scan_every = self.watch.interval() / 1000                # the interval this scan was made at
+        self.watch.setInterval(3000 if self.isVisible() else 30000)   # hidden in the tray: look rarely
         for app_id in alive:                          # count time in the program, Steam-style
             last = self.run_seen.get(app_id, now)
             try:
-                core.add_played(app_id, min(now - last, 15))   # after sleep/hibernate: not hours
+                core.add_played(app_id, min(now - last, 2 * self.scan_every))   # after sleep/hibernate: not hours
             except core.DockError:
                 pass                                       # state busy this tick: count it next time
             self.run_seen[app_id] = now
@@ -696,18 +950,48 @@ class Main(QMainWindow):
         if alive != self.running:
             self.running = alive; self.render()
 
-    def closeEvent(self, e):
+    def end_session(self, *_):
+        """Windows is logging off / shutting down: never stand in its way."""
+        self.quitting = True; self.ending = True
         if self.job:
+            self.job.cancel = True
+
+    def closeEvent(self, e):
+        if QApplication.instance().isSavingSession():
+            self.quitting = True
+        if self.tray and self.cfg["tray"] and not self.quitting:
+            e.ignore(); self.hide()                   # keep living in the tray
+            if not self.cfg["told_tray"]:
+                self.tray.showMessage("Dock", "Dock свернулся в трей. Выйти совсем — правой кнопкой → «Выйти».",
+                                      QSystemTrayIcon.Information, 5000)
+                self._set("told_tray", True)
+            return
+        saving = QApplication.instance().isSavingSession() or self.ending
+        if self.job and not saving:
+            if self.isHidden():
+                self.bring_up()                       # the question must not hide behind other windows
             r = QMessageBox.question(self, "Dock", "Идёт установка или удаление. Прервать и закрыть?")
             if r != QMessageBox.Yes:
-                e.ignore(); return
-            self.job.cancel = True
-        self.queue = []
-        self.watch.stop(); self.hide()
-        for j in (self.job, self.load_job, self.images.job, self.scan_job):
-            if j:
-                j.wait()                              # network timeouts are short; never destroy a live thread
+                self.quitting = False; e.ignore(); return
+        if self.job:
+            self.job.cancel = True                    # a cancelled install leaves the old version intact
+        self.queue = []; self.wipe = []
+        for t in (self.watch, self.checker, self.retry, self.tray_wait):
+            t.stop()
+        if self.tray:
+            self.tray.hide()                          # icon and window go first, then threads finish
+        self.hide()
+        if self.job:                                  # an install finishes or stops at the next chunk
+            self.job.wait(8000) if saving else self.job.wait()
+        for j in (self.load_job, self.images.job, self.scan_job):
+            if j:                                     # Windows waits only a few seconds at logoff
+                j.wait(1500) if saving else j.wait()
         e.accept()
+        stuck = [j for j in (self.job, self.load_job, self.images.job, self.scan_job) if j and j.isRunning()]
+        if stuck:                                     # only at logoff: destroying a live QThread would abort
+            log.info("logoff: %d thread(s) still busy, leaving at once", len(stuck))
+            hard_exit()                               # a cut-off install is undone by repair() next start
+        QApplication.quit()                           # quit-on-last-window is off because of the tray
 
 
 def main():
@@ -722,9 +1006,14 @@ def main():
     QLocalServer.removeServer("DockByTheHisti")
     server = QLocalServer(); server.listen("DockByTheHisti")
     app.setStyleSheet(QSS)
+    app.setQuitOnLastWindowClosed(False)              # the tray keeps Dock alive; quit_app() ends it
     w = Main()
+    app.commitDataRequest.connect(w.end_session)      # logoff / shutdown
     server.newConnection.connect(lambda: (server.nextPendingConnection(), w.showNormal(), w.raise_(), w.activateWindow()))
-    w.show()
+    if "--tray" not in sys.argv:
+        w.show()
+    elif not w.tray:                                  # at logon the tray may not exist yet: wait for it
+        w.wait_for_tray()
     sys.exit(app.exec())
 
 

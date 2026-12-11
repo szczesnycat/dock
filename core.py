@@ -16,12 +16,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import winreg
 import zipfile
 from logging.handlers import RotatingFileHandler
 
 import psutil
 
-VERSION = "1.0"
+VERSION = "1.1"
 UA = f"Dock/{VERSION} (+https://github.com/szczesnycat/dock)"
 
 # The catalog is a plain JSON file. Today it lives in the GitHub repo; moving to an own server
@@ -34,6 +35,9 @@ DATA = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "
 APPS = os.path.join(DATA, "apps")
 CACHE = os.path.join(DATA, "cache")
 STATE = os.path.join(DATA, "installed.json")
+SETTINGS = os.path.join(DATA, "settings.json")
+DEFAULTS = {"tray": True, "auto_check": True, "autostart": False, "notified": {}, "told_tray": False}
+CHECK_EVERY = 6 * 3600
 NO_WINDOW = 0x08000000
 for d in (APPS, CACHE):
     os.makedirs(d, exist_ok=True)
@@ -77,6 +81,14 @@ STATE_LOCK = threading.RLock()
 
 class DockError(Exception):
     """A problem worth showing to the user as is (already in Russian)."""
+
+
+class RateLimited(DockError):
+    """GitHub's limit of 60 requests an hour without login."""
+
+
+class Offline(DockError):
+    """No network or the server is unreachable — temporary, worth retrying."""
 
 
 # --------------------------------------------------------------------------- small helpers
@@ -148,6 +160,9 @@ def _cached_get(url, name):
             write_json(meta_path, {"etag": r.headers.get("ETag"), "time": time.time()})
             return data, True
     except urllib.error.HTTPError as e:
+        limit = is_rate_limit(e.code, e.headers)
+        if limit:
+            note_rate_limit(e.headers)
         if e.code == 304:
             with open(body_path, "rb") as f:
                 return f.read(), True
@@ -155,15 +170,47 @@ def _cached_get(url, name):
             log.warning("%s: HTTP %s, using cache", url, e.code)
             with open(body_path, "rb") as f:
                 return f.read(), False
-        if e.code == 403:
-            raise DockError("GitHub временно ограничил запросы. Попробуй через несколько минут.")
+        if limit:
+            raise RateLimited("GitHub временно ограничил запросы. Попробуй через несколько минут.")
+        if e.code >= 500:
+            raise Offline(f"сервер GitHub временно не отвечает ({e.code})")   # their outage: try again later
         raise DockError(f"сервер ответил {e.code}")
     except (urllib.error.URLError, OSError) as e:
         if os.path.exists(body_path):
             log.info("%s offline (%s), using cache", url, e)
             with open(body_path, "rb") as f:
                 return f.read(), False
-        raise DockError("нет интернета или сервер недоступен")
+        raise Offline("нет интернета или сервер недоступен")
+
+
+rate_reset = 0.0                                      # unix time GitHub's request limit comes back; 0 = not limited
+
+
+def is_rate_limit(code, headers):
+    """GitHub's limit, not any 403: a closed or blocked repo also answers 403 and must not wait an hour."""
+    headers = headers or {}
+    return code == 429 or (code == 403 and (headers.get("X-RateLimit-Remaining") == "0"
+                                            or bool(headers.get("Retry-After"))))
+
+
+def note_rate_limit(headers, now=None):
+    """Remember when GitHub lets us ask again: Retry-After (seconds) or X-RateLimit-Reset (unix time)."""
+    global rate_reset
+    now = now or time.time()
+    try:
+        if headers.get("Retry-After"):
+            at = now + float(headers["Retry-After"])
+        elif headers.get("X-RateLimit-Reset"):
+            at = float(headers["X-RateLimit-Reset"])
+        else:
+            at = now + 3600
+    except (TypeError, ValueError):
+        at = now + 3600
+    rate_reset = min(max(at, now + 60), now + 65 * 60)   # sane bounds whatever the header says
+
+
+def rate_limited(now=None):
+    return rate_reset > (now or time.time())
 
 
 # --------------------------------------------------------------------------- catalog
@@ -527,6 +574,81 @@ def instance_lock(name="Local\\DockByTheHisti"):
             k32.CloseHandle(ctypes.c_void_p(h))
         return None
     return h
+
+
+# --------------------------------------------------------------------------- settings / autostart
+def settings():
+    s = dict(DEFAULTS)
+    got = read_json(SETTINGS, {})
+    if isinstance(got, dict):
+        s.update({k: v for k, v in got.items() if k in DEFAULTS and type(v) is type(DEFAULTS[k])})
+    return s
+
+
+def save_settings(s):
+    write_json(SETTINGS, {k: s[k] for k in DEFAULTS if k in s})
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def autostart_command():
+    """Only the built Dock.exe can start with Windows (not 'python app.py')."""
+    return f'"{sys.executable}" --tray' if getattr(sys, "frozen", False) else None
+
+
+def get_autostart():
+    """On only if the Run entry points at THIS Dock.exe (a moved or deleted Dock doesn't count)."""
+    cmd = autostart_command()
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            return bool(cmd) and winreg.QueryValueEx(k, "Dock")[0] == cmd
+    except OSError:
+        return False
+
+
+def fix_autostart(wanted):
+    """At start: if the user wants autostart but Dock was moved, point the entry at the new place."""
+    if wanted and autostart_command() and not get_autostart():
+        set_autostart(True); log.info("autostart re-pointed to %s", sys.executable)
+
+
+def set_autostart(on):
+    cmd = autostart_command()
+    if on and not cmd:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if on:
+                winreg.SetValueEx(k, "Dock", 0, winreg.REG_SZ, cmd)
+            else:
+                try:
+                    winreg.DeleteValue(k, "Dock")
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError as e:
+        log.warning("autostart: %s", e)
+        return False
+
+
+REMIND_AFTER = 3 * 86400
+
+
+def new_updates(found, notified, now=None):
+    """{app_id: version} to announce: a version not announced yet, or announced over 3 days ago and
+    still not installed. notified holds 'version|unix time'."""
+    now = now or time.time()
+    out = {}
+    for k, v in found.items():
+        ver, _, ts = str(notified.get(k, "")).partition("|")
+        try:
+            ts = float(ts)
+        except ValueError:
+            ts = 0.0
+        if ver != v or now - ts > REMIND_AFTER:
+            out[k] = v
+    return out
 
 
 def open_folder(path):
