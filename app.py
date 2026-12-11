@@ -68,6 +68,8 @@ QMenu::item { padding: 6px 22px 6px 14px; border-radius: 5px; color: #e7ebf0; }
 QMenu::item:selected { background: #222a35; }
 QMenu::item:disabled { color: #6d7886; }
 QMenu::separator { height: 1px; background: #27303a; margin: 5px 8px; }
+QLabel#welcome { background: #10261c; border: 1px solid #1f5a3d; border-radius: 10px; padding: 12px 16px;
+                 color: #b8f0d2; font-size: 14px; }
 QProgressBar { background: #1b222b; border: none; border-radius: 4px; height: 8px; }
 QProgressBar::chunk { background: #4aa3ff; border-radius: 4px; }
 QScrollArea { border: none; background: transparent; }
@@ -438,6 +440,9 @@ class Main(QMainWindow):
         sv.addWidget(label("Маленькие честные программы для Windows: без рекламы, с открытым кодом. "
                            "Ставятся и обновляются в один клик.", "muted", wrap=True))
         sv.addSpacing(10)
+        self.welcome = label("✓ Dock установлен. Ярлык — на рабочем столе и в «Пуске». Нажми «Установить всё» — "
+                             "и у Tide, Pulse и Zone ярлыки появятся там же.", "ok", wrap=True)
+        self.welcome.setObjectName("welcome"); self.welcome.hide(); sv.addWidget(self.welcome); sv.addSpacing(4)
         self.b_all = QPushButton("Установить всё", objectName="ghost"); self.b_all.setCursor(Qt.PointingHandCursor)
         self.b_all.clicked.connect(self.install_all); sv.addWidget(self.b_all, 0, Qt.AlignLeft)
         sv.addSpacing(10)
@@ -501,6 +506,10 @@ class Main(QMainWindow):
                              "права админа не нужны." if can else
                              "Доступно в собранном Dock.exe (сейчас Dock запущен из исходников).",
                              can and core.get_autostart(), self._set_autostart, can)
+        self.c_icons = option("Ярлыки новых программ на рабочем столе",
+                              "В «Пуске» ярлык появляется всегда, на рабочем столе — если галочка стоит. "
+                              "При удалении программы её ярлыки убираются.",
+                              self.cfg["desktop_icons"], lambda x: self._set("desktop_icons", x))
         v.addSpacing(6); v.addWidget(label("Где что лежит", "h2"))
         v.addWidget(label("Программы: %LOCALAPPDATA%\\Dock\\apps\n"
                           f"Список программ берётся отсюда: {core.CATALOG_URL}", "muted", wrap=True))
@@ -514,16 +523,69 @@ class Main(QMainWindow):
         v.addSpacing(6); v.addWidget(label("Обслуживание", "h2"))
         row2 = QHBoxLayout(); row2.setSpacing(8)
         b_me = QPushButton("Проверить, нет ли новой версии Dock", objectName="ghost"); b_me.clicked.connect(self._check_self)
+        self.b_icons = QPushButton("Ярлыки для всех программ", objectName="ghost"); self.b_icons.clicked.connect(self.make_icons)
         self.b_wipe = QPushButton("Удалить все программы", objectName="danger"); self.b_wipe.clicked.connect(self.uninstall_all)
-        for b in (b_me, self.b_wipe):
+        self.b_dock = QPushButton("Удалить Dock целиком", objectName="danger"); self.b_dock.clicked.connect(self.remove_dock)
+        for b in (b_me, self.b_icons, self.b_wipe, self.b_dock):
             b.setCursor(Qt.PointingHandCursor); row2.addWidget(b)
         row2.addStretch(); v.addLayout(row2)
-        self.maint = label("Чтобы удалить сам Dock: «Удалить все программы», выключи автозапуск выше, выйди "
-                           "через трей и удали папку с Dock.exe и %LOCALAPPDATA%\\Dock.", "small", wrap=True)
+        self.maint = label("«Удалить Dock целиком» убирает программы, их ярлыки, автозапуск и сам Dock. "
+                           "Настройки самих программ остаются. Ещё так можно: Параметры Windows → Приложения → Dock.",
+                           "small", wrap=True)
         v.addWidget(self.maint)
         v.addStretch()
         v.addWidget(label(f"Dock {core.VERSION} · Made by The_Histi · MIT", "small"))
         return page
+
+    def make_icons(self):
+        if self.installing:
+            return
+        self.installing = "__icons"; self.maint.setText("Делаю ярлыки…"); self.render()
+        desk = self.cfg["desktop_icons"]
+
+        def work(j):
+            try:
+                return core.ensure_shortcuts(self.apps, desk)
+            except core.shell.ShellError as e:
+                raise core.DockError(str(e))
+        self.job = Job(self, work)
+
+        def done(n, err=None):
+            self.job.wait(); self.job = None; self.installing = None
+            self.maint.setText(f"Не получилось: {err}" if err else
+                               f"Готово: ярлыки добавлены для {n} программ." if n else "Все ярлыки уже на месте.")
+            self.render()
+        self.job.ok.connect(done); self.job.fail.connect(lambda e: done(0, e))
+        self.job.start()
+
+    def remove_dock(self):
+        if self.installing:
+            return
+        names = [a["name"] for a in self.apps if a["id"] in self.inst()]
+        what = ("программы " + ", ".join(names) + ", их ярлыки, " if names else "") + "автозапуск и сам Dock"
+        if QMessageBox.question(self, "Удалить Dock", f"Удалить {what}?\nНастройки самих программ останутся. "
+                                "Вернуть можно, скачав DockSetup.exe заново.") != QMessageBox.Yes:
+            return
+        self.installing = "__dock"; self.maint.setText("Удаляю…"); self.render()
+        self.job = Job(self, lambda j: core.remove_dock(self.apps))
+
+        def done(err):
+            self.job.wait(); self.job = None; self.installing = None
+            if err:
+                self.maint.setText("Не получилось: " + err); self.render(); return
+            self.end_session(); self.close()          # exit quickly so the cleanup can take our folder
+        self.job.ok.connect(lambda _r: done(None)); self.job.fail.connect(done)
+        self.job.start()
+
+    def show_welcome(self):
+        self.welcome.show(); self.tabs.button(0).setChecked(True); self.stack.setCurrentIndex(0)
+
+    def message(self, data):
+        """Another Dock or DockSetup.exe talking over the local pipe."""
+        if data.strip() == b"quit":                   # DockSetup is updating Dock: close fast, like at logoff
+            self.end_session(); self.close()
+        elif data.strip() == b"show":
+            self.bring_up()
 
     def _check_self(self):
         self.self_check = True; self.manual_check()
@@ -800,6 +862,8 @@ class Main(QMainWindow):
                 c.btn.setText("Установить" if rel else "Проверяю…" if not self.loaded else "Нет связи")
                 c.btn.setEnabled(bool(rel) and self.installing is None)
         self.b_wipe.setEnabled(bool(inst) and self.installing is None)
+        self.b_icons.setEnabled(bool(inst) and self.installing is None)
+        self.b_dock.setEnabled(self.installing is None)
         todo = [a for a in self.apps if self.releases.get(a["id"]) and (a["id"] not in inst or self._has_update(a))]
         self.b_all.setVisible(len(todo) > 1 and self.installing is None)
         self.b_all.setText("Установить и обновить всё" if any(a["id"] in inst for a in todo) else "Установить всё")
@@ -854,8 +918,9 @@ class Main(QMainWindow):
         self.installing = app["id"]; self.page.msg.setText(""); self.page.set_progress(0, rel.get("size", 0))
         self.dl_speed = (time.time(), 0, 0.0)
 
+        icons = self.cfg["desktop_icons"]
         self.job = Job(self, lambda j: core.install(app, rel, progress=lambda d, t: j.progress.emit(d, t),
-                                                    cancelled=lambda: j.cancel))
+                                                    cancelled=lambda: j.cancel, shortcuts=icons))
         self.job.progress.connect(lambda d, t: self._progress(app["id"], d, t))
         self.job.ok.connect(lambda _r: self._installed(app, None))
         self.job.fail.connect(lambda e: self._installed(app, e))
@@ -998,19 +1063,36 @@ def main():
     app = QApplication(sys.argv)
     lock = core.instance_lock()                       # noqa: F841 — held for the whole run
     if not lock:
+        msg = b"quit" if "--uninstall" in sys.argv else b"show"
         sock = QLocalSocket(); sock.connectToServer("DockByTheHisti")
         if sock.waitForConnected(300):
-            sock.write(b"show"); sock.flush(); sock.waitForBytesWritten(300)
-        return
+            sock.write(msg); sock.flush(); sock.waitForBytesWritten(300); sock.disconnectFromServer()
+        if msg == b"show":
+            return
+        t = time.time()                               # removing Dock: wait for the running one to close
+        while not lock and time.time() - t < 20:
+            time.sleep(0.3); lock = core.instance_lock()
+        if not lock:
+            QMessageBox.warning(None, "Dock", "Закрой Dock (значок в трее → «Выйти») и попробуй ещё раз.")
+            return
     core.repair()
     QLocalServer.removeServer("DockByTheHisti")
-    server = QLocalServer(); server.listen("DockByTheHisti")
+    server = QLocalServer(); server.setSocketOptions(QLocalServer.UserAccessOption); server.listen("DockByTheHisti")
     app.setStyleSheet(QSS)
     app.setQuitOnLastWindowClosed(False)              # the tray keeps Dock alive; quit_app() ends it
     w = Main()
     app.commitDataRequest.connect(w.end_session)      # logoff / shutdown
-    server.newConnection.connect(lambda: (server.nextPendingConnection(), w.showNormal(), w.raise_(), w.activateWindow()))
-    if "--tray" not in sys.argv:
+    def incoming():
+        sock = server.nextPendingConnection()
+        if sock:
+            sock.readyRead.connect(lambda: w.message(bytes(sock.readAll())))
+            sock.disconnected.connect(sock.deleteLater)
+    server.newConnection.connect(incoming)
+    if "--uninstall" in sys.argv:                     # Settings → Apps → Dock → Удалить
+        w.show(); w.tabs.button(2).setChecked(True); w.stack.setCurrentIndex(2); w.remove_dock()
+    elif "--welcome" in sys.argv:                     # just installed by DockSetup.exe
+        w.show(); w.show_welcome()
+    elif "--tray" not in sys.argv:
         w.show()
     elif not w.tray:                                  # at logon the tray may not exist yet: wait for it
         w.wait_for_tray()

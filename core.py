@@ -22,7 +22,9 @@ from logging.handlers import RotatingFileHandler
 
 import psutil
 
-VERSION = "1.1"
+import shell
+
+VERSION = "1.2"
 UA = f"Dock/{VERSION} (+https://github.com/szczesnycat/dock)"
 
 # The catalog is a plain JSON file. Today it lives in the GitHub repo; moving to an own server
@@ -36,7 +38,10 @@ APPS = os.path.join(DATA, "apps")
 CACHE = os.path.join(DATA, "cache")
 STATE = os.path.join(DATA, "installed.json")
 SETTINGS = os.path.join(DATA, "settings.json")
-DEFAULTS = {"tray": True, "auto_check": True, "autostart": False, "notified": {}, "told_tray": False}
+DEFAULTS = {"tray": True, "auto_check": True, "autostart": False, "notified": {}, "told_tray": False,
+            "desktop_icons": True}
+# Where DockSetup.exe puts Dock (per user, no admin), like most per-user apps.
+INSTALL_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Programs", "Dock")
 CHECK_EVERY = 6 * 3600
 NO_WINDOW = 0x08000000
 for d in (APPS, CACHE):
@@ -459,7 +464,41 @@ def _safe_extract(zip_path, dest):
         z.extractall(dest)
 
 
-def install(app, rel, progress=None, cancelled=lambda: False):
+def app_shortcuts(app, desktop):
+    """Start menu always, Desktop if wanted. Returns the .lnk paths made; a failure never breaks an install."""
+    exe = exe_path(app)
+    name = shell.safe_name(app.get("name"), app["id"])
+    links = [{"lnk": os.path.join(shell.folder("programs"), name + ".lnk"), "target": exe, "desc": app.get("tagline", "")}]
+    if desktop:
+        links.append({"lnk": os.path.join(shell.folder("desktop"), name + ".lnk"), "target": exe,
+                      "desc": app.get("tagline", "")})
+    return shell.make_shortcuts(links)
+
+
+def ensure_shortcuts(apps, desktop):
+    """«Ярлыки для всех программ»: make the missing ones for everything installed. Returns how many were made."""
+    st = installed(); made = {}
+    for a in apps:
+        if a["id"] in st and os.path.isfile(exe_path(a)):
+            have = [p for p in st[a["id"]].get("shortcuts", []) if os.path.isfile(p)]
+            name = shell.safe_name(a.get("name"), a["id"])
+            want = [os.path.join(shell.folder("programs"), name + ".lnk")]
+            if desktop:
+                want.append(os.path.join(shell.folder("desktop"), name + ".lnk"))
+            if [w for w in want if not os.path.isfile(w)]:
+                made[a["id"]] = sorted(set(have) | set(app_shortcuts(a, desktop)))
+
+    def put(s):
+        for k, v in made.items():
+            if k in s:
+                s[k]["shortcuts"] = v
+    if made:
+        update_state(put)
+    return len(made)
+
+
+def install(app, rel, progress=None, cancelled=lambda: False, shortcuts=None):
+    """shortcuts: None = none (tests, updates), False = Start menu only, True = Start menu + Desktop."""
     """Download -> check SHA-256 -> unpack next to the old version -> swap. The old version stays until
     the new one is fully ready, so a failure at any step leaves the app as it was."""
     if not rel.get("sha256"):
@@ -517,10 +556,19 @@ def install(app, rel, progress=None, cancelled=lambda: False):
     finally:
         _rm(part)
     shutil.rmtree(old, ignore_errors=True)
+    first = app["id"] not in installed()
+    links = []
+    if first and shortcuts is not None:               # an update keeps whatever the user did with the old ones
+        try:
+            links = app_shortcuts(app, shortcuts)
+        except shell.ShellError as e:
+            log.warning("%s: %s", app["id"], e)
+
     def put(st):
         prev = st.get(app["id"], {})
         st[app["id"]] = {"version": rel["version"], "sha256": rel["sha256"], "time": time.time(),
-                         "last_run": prev.get("last_run"), "played": prev.get("played", 0)}
+                         "last_run": prev.get("last_run"), "played": prev.get("played", 0),
+                         "shortcuts": prev.get("shortcuts", []) + links}
     try:
         update_state(put)
     except DockError as e:                            # files are in place; the record catches up via adopt()
@@ -535,6 +583,7 @@ def uninstall(app):
     if os.path.exists(d):
         _replace(d, d + ".del", app)                  # a folder with a file in use can't be renamed: nothing broken
         shutil.rmtree(d + ".del", ignore_errors=True)
+    shell.remove_shortcuts(installed().get(app["id"], {}).get("shortcuts"))
     update_state(lambda st: st.pop(app["id"], None))
     log.info("uninstalled %s", app["id"])
 
@@ -630,6 +679,32 @@ def set_autostart(on):
     except OSError as e:
         log.warning("autostart: %s", e)
         return False
+
+
+def installed_by_setup():
+    """True when this is the copy DockSetup.exe put in %LOCALAPPDATA%\\Programs\\Dock."""
+    return getattr(sys, "frozen", False) and \
+        os.path.normcase(os.path.dirname(os.path.realpath(sys.executable))) == os.path.normcase(os.path.realpath(INSTALL_DIR))
+
+
+def remove_dock(apps):
+    """«Удалить Dock целиком»: programs, their shortcuts, autostart, Dock's own shortcuts and Apps entry, then
+    (after exit) its folders. Stops at the first program that can't be removed, so nothing is half-gone."""
+    known = {a["id"]: a for a in apps}
+    for app_id in list(installed()):                  # everything recorded, even apps the catalog no longer lists
+        if not re.fullmatch(r"[a-z0-9]{1,32}", str(app_id)):
+            continue                                  # a damaged record never becomes a path
+        uninstall(known.get(app_id) or {"id": app_id, "name": app_id, "exe": "?/?.exe"})
+    set_autostart(False)
+    for kind in shell.FOLDERS:
+        try:
+            shell.remove_shortcuts([os.path.join(shell.folder(kind), "Dock.lnk")])
+        except shell.ShellError:
+            pass
+    shell.unregister_uninstall()
+    log.info("Dock removed")
+    later = [DATA] + ([INSTALL_DIR] if installed_by_setup() else [])
+    shell.delete_later(later)
 
 
 REMIND_AFTER = 3 * 86400
