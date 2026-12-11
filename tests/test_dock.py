@@ -281,6 +281,74 @@ class Busy(unittest.TestCase):
             core.MAX_UNPACKED = old
 
 
+class Settings(unittest.TestCase):
+    def setUp(self):
+        reset()
+
+    def test_settings_defaults_and_bad_values(self):
+        self.assertEqual(core.settings()["tray"], True)
+        with open(core.SETTINGS, "w") as f:
+            json.dump({"tray": "yes", "auto_check": False, "evil": 1}, f)      # wrong type and unknown key
+        s = core.settings()
+        self.assertTrue(s["tray"]); self.assertFalse(s["auto_check"]); self.assertNotIn("evil", s)
+
+    def test_update_notified_once_per_version(self):
+        now = 1_000_000_000
+        notified = {}
+        self.assertEqual(core.new_updates({"zone": "1.3"}, notified, now), {"zone": "1.3"})
+        notified["zone"] = f"1.3|{now}"
+        self.assertEqual(core.new_updates({"zone": "1.3"}, notified, now + 3600), {})          # said once
+        self.assertEqual(core.new_updates({"zone": "1.4"}, notified, now + 3600), {"zone": "1.4"})
+        self.assertEqual(core.new_updates({"zone": "1.3"}, notified, now + 4 * 86400), {"zone": "1.3"})  # reminder
+        self.assertEqual(core.new_updates({"zone": "1.3"}, {"zone": "garbage"}, now), {"zone": "1.3"})
+
+    def test_autostart_needs_built_exe(self):
+        self.assertIsNone(core.autostart_command())                        # running from source
+        self.assertFalse(core.set_autostart(True))                         # so nothing is written
+        self.assertFalse(core.get_autostart())
+
+    def test_rate_limit_reset_time(self):
+        now = 1_000_000
+        core.note_rate_limit({"X-RateLimit-Reset": str(now + 1200)}, now)
+        self.assertEqual(core.rate_reset, now + 1200)
+        core.note_rate_limit({"Retry-After": "5"}, now)
+        self.assertEqual(core.rate_reset, now + 60)                        # at least a minute
+        core.note_rate_limit({"X-RateLimit-Reset": str(now + 99999)}, now)
+        self.assertEqual(core.rate_reset, now + 65 * 60)                   # never more than 65 min
+        core.note_rate_limit({"Retry-After": "junk"}, now)
+        self.assertEqual(core.rate_reset, now + 3600)
+        core.rate_reset = 0
+        self.assertTrue(core.is_rate_limit(403, {"X-RateLimit-Remaining": "0"}))
+        self.assertTrue(core.is_rate_limit(429, {}))
+        self.assertFalse(core.is_rate_limit(403, {"X-RateLimit-Remaining": "41"}))   # blocked repo, not a limit
+        self.assertFalse(core.is_rate_limit(404, {"Retry-After": "5"}))
+
+    def test_autostart_follows_moved_exe(self):
+        real = core.autostart_command; vals = {}
+        core.winreg_backup = core.winreg
+        class FakeKey:
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        class FakeReg:
+            HKEY_CURRENT_USER = 0; KEY_SET_VALUE = 0; REG_SZ = 1
+            def OpenKey(self, *a): return FakeKey()
+            def QueryValueEx(self, k, n):
+                if n not in vals: raise FileNotFoundError
+                return vals[n], 1
+            def SetValueEx(self, k, n, _r, _t, v): vals[n] = v
+            def DeleteValue(self, k, n): vals.pop(n)
+        core.winreg = FakeReg()
+        try:
+            core.autostart_command = lambda: '"D:\\Old\\Dock.exe" --tray'
+            self.assertTrue(core.set_autostart(True)); self.assertTrue(core.get_autostart())
+            core.autostart_command = lambda: '"E:\\Games\\Dock\\Dock.exe" --tray'   # the user moved Dock
+            self.assertFalse(core.get_autostart())                         # old entry points to nowhere
+            core.fix_autostart(True)
+            self.assertTrue(core.get_autostart()); self.assertIn("E:", vals["Dock"])
+        finally:
+            core.winreg = core.winreg_backup; core.autostart_command = real
+
+
 class Running(unittest.TestCase):
     def setUp(self):
         reset()

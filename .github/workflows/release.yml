@@ -16,7 +16,8 @@ jobs:
           python-version: "3.12"
       - run: pip install --require-hashes -r requirements.txt   # exact versions, checked by hash
       - run: python tests/test_dock.py
-      - run: pyinstaller --noconfirm --windowed --name Dock --icon dock.ico --add-data "dock.ico;." app.py
+      - run: python tests/test_ui.py
+      - run: pyinstaller --noconfirm --windowed --name Dock --icon dock.ico --add-data "dock.ico;." --add-data "check.svg;." app.py
       - shell: pwsh
         run: |
           Copy-Item LICENSE dist/Dock/
@@ -30,5 +31,6 @@ jobs:
             Dock-${{ github.ref_name }}-win64.zip
             Dock-${{ github.ref_name }}-win64.zip.sha256
           body: |
-            Собрано GitHub Actions из этого коммита, тесты установки и проверки SHA-256 прошли — см. вкладку Actions.
+            Собрано GitHub Actions из этого коммита, тесты прошли.
+            Лог именно этой сборки: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
             SHA-256: `${{ env.SHA256 }}`
