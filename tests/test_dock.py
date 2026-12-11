@@ -455,7 +455,8 @@ class Shortcuts(unittest.TestCase):
         lnk = [os.path.join(self.desk, "Fake.lnk"), os.path.join(self.progs, "Fake.lnk")]
         self.assertTrue(all(os.path.getsize(p) > 0 for p in lnk))
         self.assertEqual(sorted(core.installed()["fake"]["shortcuts"]), sorted(lnk))
-        self.assertEqual(os.path.normcase(core.shell.read_shortcut(lnk[0])), os.path.normcase(core.exe_path(APP)))
+        same = lambda p: os.path.normcase(os.path.realpath(p))                # 8.3 short names on CI
+        self.assertEqual(same(core.shell.read_shortcut(lnk[0])), same(core.exe_path(APP)))
         os.remove(lnk[0])                                                  # the user didn't want it on the desktop
         publish("1.1", make_zip("1.1"))
         core.install(APP, core.latest(APP), shortcuts=True)                # update
