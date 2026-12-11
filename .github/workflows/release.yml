@@ -20,17 +20,31 @@ jobs:
       - run: pyinstaller --noconfirm --windowed --name Dock --icon dock.ico --add-data "dock.ico;." --add-data "check.svg;." app.py
       - shell: pwsh
         run: |
+          $v = "${{ github.ref_name }}"
           Copy-Item LICENSE dist/Dock/
-          Compress-Archive -Path dist/Dock -DestinationPath "Dock-${{ github.ref_name }}-win64.zip"
-          $h = (Get-FileHash "Dock-${{ github.ref_name }}-win64.zip" -Algorithm SHA256).Hash.ToLower()
-          "$h  Dock-${{ github.ref_name }}-win64.zip" | Out-File -Encoding ascii "Dock-${{ github.ref_name }}-win64.zip.sha256"
-          "SHA256=$h" >> $env:GITHUB_ENV
+          $v.TrimStart("v") | Out-File -Encoding ascii -NoNewline dist/Dock/VERSION
+          Compress-Archive -Path dist/Dock -DestinationPath "Dock-$v-win64.zip"
+          Compress-Archive -Path dist/Dock/* -DestinationPath Dock.zip          # payload of the installer
+          pyinstaller --noconfirm --onefile --windowed --name "DockSetup-$v" --icon dock.ico --add-data "Dock.zip;." --add-data "dock.ico;." setup.py
+          Move-Item "dist/DockSetup-$v.exe" .
+          foreach ($f in @("DockSetup-$v.exe", "Dock-$v-win64.zip")) {
+            $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+            "$h  $f" | Out-File -Encoding ascii "$f.sha256"
+          }
+          "SETUP_SHA=$((Get-FileHash "DockSetup-$v.exe" -Algorithm SHA256).Hash.ToLower())" >> $env:GITHUB_ENV
+          "SHA256=$((Get-FileHash "Dock-$v-win64.zip" -Algorithm SHA256).Hash.ToLower())" >> $env:GITHUB_ENV
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2
         with:
           files: |
+            DockSetup-${{ github.ref_name }}.exe
+            DockSetup-${{ github.ref_name }}.exe.sha256
             Dock-${{ github.ref_name }}-win64.zip
             Dock-${{ github.ref_name }}-win64.zip.sha256
           body: |
+            **Скачай `DockSetup-${{ github.ref_name }}.exe` и запусти** — Dock встанет сам, ярлык появится на рабочем столе и в «Пуске».
+            Zip — то же самое без установки, если хочешь держать Dock в своей папке.
+
             Собрано GitHub Actions из этого коммита, тесты прошли.
             Лог именно этой сборки: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-            SHA-256: `${{ env.SHA256 }}`
+            SHA-256 DockSetup: `${{ env.SETUP_SHA }}`
+            SHA-256 zip: `${{ env.SHA256 }}`

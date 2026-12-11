@@ -243,6 +243,8 @@ class Busy(unittest.TestCase):
         self.assertTrue(core.newer(core.latest(APP)["version"], "?"))       # -> offered as an update
 
     def test_quick_read_never_waits(self):
+        core.write_json(core.STATE, {"fake": {"version": "1.0"}})
+        core.installed()                                                   # seen once
         self._busy_state(99)
         t = time.time()
         st = core.installed(quick=True)
@@ -432,6 +434,178 @@ class Network(unittest.TestCase):
         self.assertFalse(core.newer("v1.0", "1.0"))
         self.assertFalse(core.newer("1.2.0", "1.2"))
         self.assertFalse(core.newer("1.0.0-rc1", "1.0"))
+
+
+class Shortcuts(unittest.TestCase):
+    """Real .lnk files, but in temp folders standing in for the Desktop and the Start menu."""
+    def setUp(self):
+        reset()
+        root = tempfile.mkdtemp(prefix="dock-lnk-")
+        self.desk, self.progs = os.path.join(root, "Desktop"), os.path.join(root, "Programs")
+        for d in (self.desk, self.progs):
+            os.makedirs(d)
+        core.shell.override.update(desktop=self.desk, programs=self.progs)
+
+    def tearDown(self):
+        core.shell.override.clear()
+
+    def test_first_install_makes_shortcuts_uninstall_removes(self):
+        publish("1.0", make_zip("1.0"))
+        core.install(APP, core.latest(APP), shortcuts=True)
+        lnk = [os.path.join(self.desk, "Fake.lnk"), os.path.join(self.progs, "Fake.lnk")]
+        self.assertTrue(all(os.path.getsize(p) > 0 for p in lnk))
+        self.assertEqual(sorted(core.installed()["fake"]["shortcuts"]), sorted(lnk))
+        self.assertEqual(os.path.normcase(core.shell.read_shortcut(lnk[0])), os.path.normcase(core.exe_path(APP)))
+        os.remove(lnk[0])                                                  # the user didn't want it on the desktop
+        publish("1.1", make_zip("1.1"))
+        core.install(APP, core.latest(APP), shortcuts=True)                # update
+        self.assertFalse(os.path.exists(lnk[0]))                           # not pushed back on them
+        core.uninstall(APP)
+        self.assertFalse(os.path.exists(lnk[1]))
+
+    def test_start_menu_only(self):
+        publish("1.0", make_zip("1.0"))
+        core.install(APP, core.latest(APP), shortcuts=False)
+        self.assertEqual(os.listdir(self.desk), [])
+        self.assertEqual(os.listdir(self.progs), ["Fake.lnk"])
+
+    def test_icons_for_everything_already_installed(self):
+        publish("1.0", make_zip("1.0"))
+        core.install(APP, core.latest(APP))                                # installed by Dock 1.1: no shortcuts
+        self.assertEqual(core.ensure_shortcuts([APP], True), 1)
+        self.assertEqual(sorted(os.listdir(self.desk) + os.listdir(self.progs)), ["Fake.lnk", "Fake.lnk"])
+        self.assertEqual(core.ensure_shortcuts([APP], True), 0)            # nothing missing now
+
+    def test_never_deletes_outside_shortcut_folders(self):
+        victim = os.path.join(tempfile.mkdtemp(), "important.lnk"); open(victim, "w").close()
+        other = os.path.join(self.desk, "notes.txt"); open(other, "w").close()
+        core.shell.remove_shortcuts([victim, other, os.path.join(self.desk, "..", "x.lnk")])
+        self.assertTrue(os.path.exists(victim) and os.path.exists(other))
+
+    def test_remove_dock_cleans_everything(self):
+        publish("1.0", make_zip("1.0"))
+        core.install(APP, core.latest(APP), shortcuts=True)
+        calls = []
+        saved = (core.set_autostart, core.shell.unregister_uninstall, core.shell.delete_later)
+        core.set_autostart = lambda on: calls.append(("autostart", on))   # the real registry stays untouched
+        core.shell.unregister_uninstall = lambda: calls.append("apps-entry")
+        core.shell.delete_later = lambda paths: calls.append(("delete", paths))
+        try:
+            dock_lnk = os.path.join(self.desk, "Dock.lnk"); open(dock_lnk, "w").close()
+            core.remove_dock([APP])
+        finally:
+            core.set_autostart, core.shell.unregister_uninstall, core.shell.delete_later = saved
+        self.assertFalse(os.path.exists(core.app_dir("fake")))
+        self.assertEqual(os.listdir(self.desk) + os.listdir(self.progs), [])
+        self.assertIn(("autostart", False), calls); self.assertIn("apps-entry", calls)
+        self.assertIn(("delete", [core.DATA]), calls)                      # from source: no Programs\\Dock to remove
+
+    def test_remove_dock_also_removes_apps_unknown_to_catalog(self):
+        publish("1.0", make_zip("1.0"))
+        core.install(APP, core.latest(APP), shortcuts=False)
+        saved = (core.set_autostart, core.shell.unregister_uninstall, core.shell.delete_later)
+        core.set_autostart = lambda on: None; core.shell.unregister_uninstall = lambda: None
+        core.shell.delete_later = lambda paths: None
+        try:
+            core.remove_dock([])                                           # e.g. Settings → Apps, catalog not loaded
+        finally:
+            core.set_autostart, core.shell.unregister_uninstall, core.shell.delete_later = saved
+        self.assertEqual(core.installed(), {})
+        self.assertEqual(os.listdir(self.progs), [])
+
+    def test_delete_later_really_deletes_odd_paths(self):
+        base = tempfile.mkdtemp(prefix="dock del & 100% ")                # spaces, & and % in the name
+        a, b = os.path.join(base, "Programs Dock"), os.path.join(base, "data")
+        for d in (a, b):
+            os.makedirs(os.path.join(d, "sub")); open(os.path.join(d, "sub", "f.txt"), "w").close()
+        held = open(os.path.join(a, "sub", "f.txt"))                     # "Dock is still running" for a moment
+        core.shell.delete_later([a, b])
+        time.sleep(2.5); held.close()
+        t = time.time()
+        while (os.path.exists(a) or os.path.exists(b)) and time.time() - t < 20:
+            time.sleep(0.3)
+        self.assertFalse(os.path.exists(a) or os.path.exists(b))
+        self.assertTrue(os.path.isdir(base))                               # nothing beyond what was asked
+
+    def test_damaged_record_never_becomes_a_path(self):
+        core.write_json(core.STATE, {"..\\..\\x": {"version": "1"}})
+        saved = (core.set_autostart, core.shell.unregister_uninstall, core.shell.delete_later)
+        core.set_autostart = lambda on: None; core.shell.unregister_uninstall = lambda: None
+        core.shell.delete_later = lambda paths: None
+        try:
+            core.remove_dock([])
+        finally:
+            core.set_autostart, core.shell.unregister_uninstall, core.shell.delete_later = saved
+
+    def test_bad_names_become_safe_file_names(self):
+        self.assertEqual(core.shell.safe_name('Evil\\..\\..\\x:"?'), "Evil....x")
+        self.assertEqual(core.shell.safe_name("..."), "app")
+
+
+class Setup(unittest.TestCase):
+    """DockSetup.exe's logic with a tiny payload instead of the real Dock."""
+    def setUp(self):
+        import setup
+        self.setup = setup
+        setup.dock_running = lambda: False                                 # never touch a real running Dock
+        root = tempfile.mkdtemp(prefix="dock-setup-")
+        self.dest = os.path.join(root, "Programs", "Dock")
+        self.desk, self.progs = os.path.join(root, "Desktop"), os.path.join(root, "StartMenu")
+        core.shell.override.update(desktop=self.desk, programs=self.progs)
+        self.payload = os.path.join(root, "Dock.zip")
+        self.make("1.2")
+
+    def tearDown(self):
+        core.shell.override.clear()
+
+    def make(self, version, evil=False):
+        with zipfile.ZipFile(self.payload, "w") as z:
+            z.write(os.path.join(PY, "python.exe"), "Dock.exe")
+            z.writestr("VERSION", version); z.writestr("_internal/lib.txt", version)
+            if evil:
+                z.writestr("../../evil.txt", "x")
+
+    def test_install_gives_shortcuts_and_reinstall_replaces(self):
+        steps = []
+        exe, note = self.setup.install(self.payload, self.dest, lambda f, m: steps.append(f), register=False)
+        self.assertEqual(note, "")
+        self.assertTrue(os.path.isfile(exe))
+        self.assertTrue(os.path.isfile(os.path.join(self.desk, "Dock.lnk")))
+        self.assertTrue(os.path.isfile(os.path.join(self.progs, "Dock.lnk")))
+        self.assertEqual(steps[-1], 1.0)
+        self.make("1.3")
+        self.setup.install(self.payload, self.dest, register=False)        # update over the old one
+        with open(os.path.join(self.dest, "_internal", "lib.txt")) as f:
+            self.assertEqual(f.read(), "1.3")
+        self.assertFalse(os.path.exists(self.dest + ".old") or os.path.exists(self.dest + ".new"))
+
+    def test_broken_payload_keeps_installed_dock(self):
+        self.setup.install(self.payload, self.dest, register=False)
+        self.make("1.3", evil=True)
+        with self.assertRaises(self.setup.SetupError):
+            self.setup.install(self.payload, self.dest, register=False)
+        with open(os.path.join(self.dest, "_internal", "lib.txt")) as f:
+            self.assertEqual(f.read(), "1.2")                              # still the working version
+
+    def test_old_installer_never_downgrades(self):
+        self.make("1.3"); self.setup.install(self.payload, self.dest, register=False)
+        self.make("1.2")
+        with self.assertRaisesRegex(self.setup.SetupError, "уже стоит Dock 1.3"):
+            self.setup.install(self.payload, self.dest, register=False)
+        self.make("1.3"); self.setup.install(self.payload, self.dest, register=False)   # same version: repair is fine
+
+    def test_shortcut_failure_does_not_fail_install(self):
+        real = core.shell.make_shortcuts
+        core.shell.make_shortcuts = lambda links: (_ for _ in ()).throw(core.shell.ShellError("нет доступа"))
+        try:
+            exe, note = self.setup.install(self.payload, self.dest, register=False)
+        finally:
+            core.shell.make_shortcuts = real
+        self.assertTrue(os.path.isfile(exe))
+        self.assertIn("ярлык не создался", note)
+
+    def test_version_read_from_payload(self):
+        self.assertEqual(self.setup.payload_version(self.payload), "1.2")
 
 
 if __name__ == "__main__":

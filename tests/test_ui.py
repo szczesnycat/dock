@@ -107,6 +107,19 @@ class Tray(unittest.TestCase):
         self.assertIsNone(self.w.load_job)                        # the user said no background network
         self.w.cfg["auto_check"] = True
 
+    def test_installer_quit_message_closes_fast(self):
+        import threading as th
+        gate = th.Event()
+        self.w.load_job = dock.Job(self.w, lambda j: gate.wait(30)); self.w.load_job.start()
+        t = time.time(); self.w.message(b"quit")
+        self.assertLess(time.time() - t, 3)                       # DockSetup waits 20 s at most
+        self.assertTrue(quits)
+        gate.set(); self.w.load_job.wait()
+
+    def test_show_message_brings_window(self):
+        self.w.hide(); self.w.message(b"show"); spin(0.1)
+        self.assertTrue(self.w.isVisible())
+
     def test_quit_from_tray(self):
         self.w.quit_app(); spin(0.1)
         self.assertTrue(quits)
