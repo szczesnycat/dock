@@ -1,5 +1,7 @@
 # Dock
 
+![Dock](assets/banner.png)
+
 Мой маленький «Steam» для своих же программ: одно окно, из которого ставятся,
 запускаются и обновляются [Tide](https://github.com/szczesnycat/tide),
 [Pulse](https://github.com/szczesnycat/pulse) и [Zone](https://github.com/szczesnycat/zone).
